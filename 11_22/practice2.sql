@@ -31,3 +31,5 @@ ROLLBACK;
 
 SELECT name, price FROM products ORDER BY product_id LIMIT 3;
 
+-- 測試
+
