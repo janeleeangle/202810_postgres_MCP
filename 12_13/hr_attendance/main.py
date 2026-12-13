@@ -52,6 +52,8 @@ from components import (
     create_styled_table,
     make_card_header,
     make_dept_pill,
+    make_employee_cell,
+    make_rate_bar_cell,
     make_status_pill,
     style_primary_button,
 )
@@ -235,7 +237,7 @@ class OverviewPage(QWidget):
         header_row.addStretch()
         view_btn = QPushButton("查看全部漏打 →")
         view_btn.setProperty("class", "ChipButton")
-        view_btn.clicked.connect(lambda: self.on_navigate(3))
+        view_btn.clicked.connect(lambda: self.on_navigate(4))
         header_row.addWidget(view_btn)
         alert_l.addLayout(header_row)
 
@@ -283,6 +285,159 @@ class OverviewPage(QWidget):
             self.alert_table.setItem(row_idx, 3, _text_item(format_time(r["clock_in"])))
             self.alert_table.setItem(row_idx, 4, _text_item(format_time(r["clock_out"])))
             self.alert_table.setCellWidget(row_idx, 5, make_status_pill(r["status"]))
+
+
+class StatisticsPage(QWidget):
+    """統計報表：一進入即顯示精美的部門與員工出勤彙總統計表。"""
+
+    def __init__(self, repo: AttendanceRepository) -> None:
+        super().__init__()
+        self.repo = repo
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("background: transparent;")
+
+        content = QWidget()
+        content.setStyleSheet("background: transparent;")
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 6, 12)
+        layout.setSpacing(18)
+
+        # KPI Strip
+        kpi_grid = QGridLayout()
+        kpi_grid.setSpacing(16)
+        self.kpi_punches = KpiCard("總打卡筆數", "0", "含所有出勤狀態紀錄", PALETTE["indigo"], PALETTE["indigo_soft"], "📋")
+        self.kpi_rate = KpiCard("整體準時出勤率", "0.0%", "正常 ÷ 總打卡筆數", PALETTE["emerald"], PALETTE["emerald_soft"], "✓")
+        self.kpi_late_min = KpiCard("累積遲到總分鐘", "0 分", "上班晚於 09:00 加總", PALETTE["amber"], PALETTE["amber_soft"], "⏱")
+        self.kpi_avg_hours = KpiCard("平均每日工時", "0.00 小時", "依完整上下班紀錄計算", PALETTE["sky"], PALETTE["sky_soft"], "⌛")
+        kpi_grid.addWidget(self.kpi_punches, 0, 0)
+        kpi_grid.addWidget(self.kpi_rate, 0, 1)
+        kpi_grid.addWidget(self.kpi_late_min, 0, 2)
+        kpi_grid.addWidget(self.kpi_avg_hours, 0, 3)
+        layout.addLayout(kpi_grid)
+
+        # Department Summary Table Card
+        dept_card = CardFrame()
+        dl = QVBoxLayout(dept_card)
+        dl.setContentsMargins(20, 18, 20, 18)
+        dl.setSpacing(10)
+        dl.addLayout(make_card_header("部門出勤彙總統計表", "即時彙總各部門人數、出勤分布、遲到總分鐘數與準時率（含全公司合計）"))
+
+        self.dept_table = create_styled_table(
+            ["部門", "人數", "總打卡", "正常", "遲到", "漏打", "遲到(分)", "平均工時", "準時率"],
+            stretch_cols=[0, 8],
+        )
+        self.dept_table.setMinimumHeight(290)
+        self.dept_table.verticalHeader().setDefaultSectionSize(46)
+        dl.addWidget(self.dept_table)
+        layout.addWidget(dept_card)
+
+        # Employee Summary Table Card
+        emp_card = CardFrame()
+        el = QVBoxLayout(emp_card)
+        el.setContentsMargins(20, 18, 20, 18)
+        el.setSpacing(10)
+        el.addLayout(make_card_header("員工個人出勤統計表", "逐一列出每位員工之打卡次數、異常統計、總遲到分鐘與個人準時率"))
+
+        self.emp_table = create_styled_table(
+            ["員工", "部門", "職稱", "總打卡", "正常", "遲到", "漏打", "遲到(分)", "平均工時", "準時率"],
+            stretch_cols=[2],
+        )
+        self.emp_table.setColumnWidth(0, 130)
+        self.emp_table.setColumnWidth(1, 118)
+        self.emp_table.setColumnWidth(9, 146)
+        self.emp_table.setMinimumHeight(345)
+        self.emp_table.verticalHeader().setDefaultSectionSize(48)
+        el.addWidget(self.emp_table)
+        layout.addWidget(emp_card)
+
+        layout.addStretch()
+        scroll.setWidget(content)
+        outer.addWidget(scroll)
+
+    def refresh(self) -> None:
+        overview = self.repo.get_statistics_overview()
+        dept_rows = self.repo.get_department_summary_table()
+        emp_rows = self.repo.get_employee_summary_table()
+
+        total_p = int(overview["total_punches"])
+        normal_p = int(overview["normal_count"])
+        overall_rate = (normal_p / total_p * 100.0) if total_p > 0 else 0.0
+
+        self.kpi_punches.set_value(str(total_p), f"正常 {normal_p} ｜ 遲到 {overview['late_count']} ｜ 漏打 {overview['missing_count']}")
+        self.kpi_rate.set_value(f"{overall_rate:.1f}%", "全公司準時打卡占比")
+        self.kpi_late_min.set_value(f"{overview['total_late_minutes']} 分", "所有遲到分鐘數加總")
+        self.kpi_avg_hours.set_value(f"{overview['avg_work_hours']:.2f} 小時", "依完整上下班紀錄平均")
+
+        # Department Table + Total Summary Row
+        clear_table(self.dept_table)
+        self.dept_table.setRowCount(len(dept_rows) + (1 if dept_rows else 0))
+        sum_emp = 0
+        for idx, r in enumerate(dept_rows):
+            tp = int(r["total_punches"])
+            np = int(r["normal_count"])
+            lp = int(r["late_count"])
+            mp = int(r["missing_count"])
+            lm = int(r["total_late_minutes"])
+            sum_emp += int(r["emp_count"])
+            rate = (np / tp * 100.0) if tp > 0 else 0.0
+
+            self.dept_table.setCellWidget(idx, 0, make_dept_pill(r["dept"]))
+            self.dept_table.setItem(idx, 1, _text_item(f"{r['emp_count']} 人", align=Qt.AlignmentFlag.AlignCenter))
+            self.dept_table.setItem(idx, 2, _text_item(f"{tp} 筆", bold=True, align=Qt.AlignmentFlag.AlignCenter))
+            self.dept_table.setItem(idx, 3, _text_item(str(np), bold=True, color=PALETTE["emerald_dark"], align=Qt.AlignmentFlag.AlignCenter))
+            self.dept_table.setItem(idx, 4, _text_item(str(lp), bold=(lp > 0), color=PALETTE["amber_dark"] if lp > 0 else PALETTE["text_muted"], align=Qt.AlignmentFlag.AlignCenter))
+            self.dept_table.setItem(idx, 5, _text_item(str(mp), bold=(mp > 0), color=PALETTE["rose_dark"] if mp > 0 else PALETTE["text_muted"], align=Qt.AlignmentFlag.AlignCenter))
+            self.dept_table.setItem(idx, 6, _text_item(f"{lm} 分" if lm > 0 else "—", bold=(lm > 0), color=PALETTE["rose_dark"] if lm > 0 else PALETTE["text_muted"], align=Qt.AlignmentFlag.AlignCenter))
+            self.dept_table.setItem(idx, 7, _text_item(f"{r['avg_work_hours']:.2f} h" if tp > 0 else "—", align=Qt.AlignmentFlag.AlignCenter))
+            self.dept_table.setCellWidget(idx, 8, make_rate_bar_cell(rate, has_data=(tp > 0)))
+
+        if dept_rows:
+            tr = len(dept_rows)
+            bg_total = QColor(PALETTE["indigo_soft"])
+            total_cells = [
+                ("全公司合計", True, PALETTE["indigo"], Qt.AlignmentFlag.AlignLeft),
+                (f"{sum_emp} 人", True, PALETTE["indigo"], Qt.AlignmentFlag.AlignCenter),
+                (f"{total_p} 筆", True, PALETTE["indigo"], Qt.AlignmentFlag.AlignCenter),
+                (str(normal_p), True, PALETTE["emerald_dark"], Qt.AlignmentFlag.AlignCenter),
+                (str(overview["late_count"]), True, PALETTE["amber_dark"], Qt.AlignmentFlag.AlignCenter),
+                (str(overview["missing_count"]), True, PALETTE["rose_dark"], Qt.AlignmentFlag.AlignCenter),
+                (f"{overview['total_late_minutes']} 分", True, PALETTE["rose_dark"], Qt.AlignmentFlag.AlignCenter),
+                (f"{overview['avg_work_hours']:.2f} h", True, PALETTE["indigo"], Qt.AlignmentFlag.AlignCenter),
+            ]
+            for c_idx, (txt, bld, col, aln) in enumerate(total_cells):
+                item = _text_item(txt, bold=bld, color=col, align=aln)
+                item.setBackground(bg_total)
+                self.dept_table.setItem(tr, c_idx, item)
+            rate_wrap = make_rate_bar_cell(overall_rate, has_data=(total_p > 0))
+            rate_wrap.setStyleSheet(f"background-color: {PALETTE['indigo_soft']};")
+            self.dept_table.setCellWidget(tr, 8, rate_wrap)
+
+        # Employee Summary Table
+        clear_table(self.emp_table)
+        self.emp_table.setRowCount(len(emp_rows))
+        for idx, r in enumerate(emp_rows):
+            tp = int(r["total_punches"])
+            np = int(r["normal_count"])
+            lp = int(r["late_count"])
+            mp = int(r["missing_count"])
+            lm = int(r["total_late_minutes"])
+            rate = (np / tp * 100.0) if tp > 0 else 0.0
+
+            self.emp_table.setCellWidget(idx, 0, make_employee_cell(r["emp_id"], r["name"]))
+            self.emp_table.setCellWidget(idx, 1, make_dept_pill(r["dept"]))
+            self.emp_table.setItem(idx, 2, _text_item(r["title"], color=PALETTE["text_secondary"]))
+            self.emp_table.setItem(idx, 3, _text_item(f"{tp} 筆", bold=True, align=Qt.AlignmentFlag.AlignCenter))
+            self.emp_table.setItem(idx, 4, _text_item(str(np), bold=True, color=PALETTE["emerald_dark"], align=Qt.AlignmentFlag.AlignCenter))
+            self.emp_table.setItem(idx, 5, _text_item(str(lp), bold=(lp > 0), color=PALETTE["amber_dark"] if lp > 0 else PALETTE["text_muted"], align=Qt.AlignmentFlag.AlignCenter))
+            self.emp_table.setItem(idx, 6, _text_item(str(mp), bold=(mp > 0), color=PALETTE["rose_dark"] if mp > 0 else PALETTE["text_muted"], align=Qt.AlignmentFlag.AlignCenter))
+            self.emp_table.setItem(idx, 7, _text_item(f"{lm} 分" if lm > 0 else "—", bold=(lm > 0), color=PALETTE["rose_dark"] if lm > 0 else PALETTE["text_muted"], align=Qt.AlignmentFlag.AlignCenter))
+            self.emp_table.setItem(idx, 8, _text_item(f"{r['avg_work_hours']:.2f} h" if tp > 0 else "—", align=Qt.AlignmentFlag.AlignCenter))
+            self.emp_table.setCellWidget(idx, 9, make_rate_bar_cell(rate, has_data=(tp > 0)))
 
 
 class SearchAttendancePage(QWidget):
@@ -962,6 +1117,7 @@ class MainWindow(QMainWindow):
 
     PAGE_META = [
         ("總覽儀表板", "即時掌握全公司出勤健康度、遲到趨勢與異常警示"),
+        ("統計報表", "部門與員工出勤彙總統計表、累積遲到分鐘、平均工時與準時率"),
         ("S1 員工打卡查詢", "輸入姓名查詢個人打卡明細與所屬部門，日期由早到晚排序"),
         ("S2 遲到名單", "上班打卡嚴格晚於 09:00:00 的紀錄（09:00:00 整不算遲到）"),
         ("S3 忘記打卡紀錄", "上班或下班打卡空白的異常紀錄，支援即時補登"),
@@ -1025,11 +1181,12 @@ class MainWindow(QMainWindow):
 
         nav_items = [
             ("◈   總覽儀表板", 0),
-            ("⌕   S1  員工打卡查詢", 1),
-            ("◷   S2  遲到名單", 2),
-            ("⚠   S3  忘記打卡紀錄", 3),
-            ("⇄   S4  員工調部門", 4),
-            ("＋   S5  新進與未打卡", 5),
+            ("▦   統計報表", 1),
+            ("⌕   S1  員工打卡查詢", 2),
+            ("◷   S2  遲到名單", 3),
+            ("⚠   S3  忘記打卡紀錄", 4),
+            ("⇄   S4  員工調部門", 5),
+            ("＋   S5  新進與未打卡", 6),
         ]
 
         self.nav_group = QButtonGroup(self)
@@ -1090,6 +1247,11 @@ class MainWindow(QMainWindow):
         header.addLayout(title_col)
         header.addStretch()
 
+        self.stats_btn = QPushButton("▦  統計表")
+        style_primary_button(self.stats_btn)
+        self.stats_btn.clicked.connect(lambda: self.switch_page(1))
+        header.addWidget(self.stats_btn)
+
         self.refresh_btn = QPushButton("↻  重新整理資料")
         self.refresh_btn.setProperty("class", "SecondaryButton")
         self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1100,6 +1262,7 @@ class MainWindow(QMainWindow):
         # Pages
         self.stack = QStackedWidget()
         self.page_overview = OverviewPage(self.repo, self.switch_page)
+        self.page_stats = StatisticsPage(self.repo)
         self.page_s1 = SearchAttendancePage(self.repo)
         self.page_s2 = LateListPage(self.repo)
         self.page_s3 = MissingPunchPage(self.repo, self.refresh_all)
@@ -1108,6 +1271,7 @@ class MainWindow(QMainWindow):
 
         for p in (
             self.page_overview,
+            self.page_stats,
             self.page_s1,
             self.page_s2,
             self.page_s3,
@@ -1135,6 +1299,7 @@ class MainWindow(QMainWindow):
             self.db_status_lbl.setText("● 已連線 PostgreSQL")
             self.db_status_lbl.setStyleSheet("color: #34D399; font-size: 12px; font-weight: 700; border: none;")
             self.page_overview.refresh()
+            self.page_stats.refresh()
             self.page_s1.refresh()
             self.page_s2.refresh()
             self.page_s3.refresh()

@@ -171,7 +171,7 @@ def make_status_pill(text: str) -> QWidget:
     layout.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
     pill = QLabel(text)
-    pill.setMinimumWidth(62)
+    pill.setMinimumWidth(72)
     pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
     pill.setStyleSheet(
         f"""
@@ -184,6 +184,70 @@ def make_status_pill(text: str) -> QWidget:
         """
     )
     layout.addWidget(pill)
+    return container
+
+
+def make_employee_cell(emp_id: str, name: str) -> QWidget:
+    """建立含迷你頭像、姓名與工號的表格儲存格。"""
+    container = QWidget()
+    container.setStyleSheet("background: transparent;")
+    layout = QHBoxLayout(container)
+    layout.setContentsMargins(6, 4, 6, 4)
+    layout.setSpacing(10)
+    layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+    avatar = EmployeeAvatar(name, 28)
+    layout.addWidget(avatar)
+
+    text_col = QVBoxLayout()
+    text_col.setSpacing(0)
+    name_lbl = QLabel(name)
+    name_lbl.setStyleSheet(f"font-size: 13px; font-weight: 700; color: {PALETTE['text_primary']};")
+    id_lbl = QLabel(emp_id)
+    id_lbl.setStyleSheet(f"font-size: 10px; color: {PALETTE['text_muted']};")
+    text_col.addWidget(name_lbl)
+    text_col.addWidget(id_lbl)
+    layout.addLayout(text_col)
+    return container
+
+
+def make_rate_bar_cell(rate_pct: float, has_data: bool = True) -> QWidget:
+    """建立內嵌水平準時率進度條與百分比文字的儲存格。"""
+    container = QWidget()
+    container.setStyleSheet("background: transparent;")
+    layout = QHBoxLayout(container)
+    layout.setContentsMargins(8, 6, 8, 6)
+    layout.setSpacing(8)
+    layout.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+
+    if not has_data:
+        lbl = QLabel("無紀錄")
+        lbl.setStyleSheet(f"font-size: 11px; color: {PALETTE['text_muted']}; font-weight: 600;")
+        layout.addWidget(lbl)
+        return container
+
+    clamped = max(0.0, min(100.0, rate_pct))
+    if clamped >= 80:
+        bar_color, text_color = PALETTE["emerald"], PALETTE["emerald_dark"]
+    elif clamped >= 50:
+        bar_color, text_color = PALETTE["amber"], PALETTE["amber_dark"]
+    else:
+        bar_color, text_color = PALETTE["rose"], PALETTE["rose_dark"]
+
+    track = QFrame()
+    track.setFixedSize(56, 8)
+    track.setStyleSheet("background-color: #E2E8F0; border-radius: 4px; border: none;")
+    fill_w = max(int(round(56 * clamped / 100.0)), 4 if clamped > 0 else 0)
+    if fill_w > 0:
+        fill = QFrame(track)
+        fill.setGeometry(0, 0, fill_w, 8)
+        fill.setStyleSheet(f"background-color: {bar_color}; border-radius: 4px; border: none;")
+    layout.addWidget(track)
+
+    pct_lbl = QLabel(f"{clamped:.1f}%")
+    pct_lbl.setMinimumWidth(48)
+    pct_lbl.setStyleSheet(f"font-size: 11px; font-weight: 700; color: {text_color};")
+    layout.addWidget(pct_lbl)
     return container
 
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from datetime import date, time
 from pathlib import Path
 from typing import Any
@@ -16,8 +17,18 @@ from dotenv import load_dotenv
 from psycopg import errors
 from psycopg.rows import dict_row
 
-# 明確指向 12_13/.env
-ENV_FILE = Path(__file__).resolve().parent.parent / ".env"
+
+def _resolve_env_file() -> Path:
+    """決定 .env 讀取路徑：
+    - PyInstaller 打包後（sys.frozen=True）：讀取 PulseHR.exe 同層目錄的 .env
+    - 開發環境：明確讀取 12_13/.env（絕不往上層誤讀 Supabase 設定）
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / ".env"
+    return Path(__file__).resolve().parent.parent / ".env"
+
+
+ENV_FILE = _resolve_env_file()
 
 DEFAULT_DEPARTMENTS: tuple[str, ...] = (
     "業務發展部",
@@ -40,13 +51,17 @@ class ValidationError(AttendanceDBError):
 
 
 def load_local_env() -> Path:
-    """載入 12_13/.env 設定檔。"""
-    if not ENV_FILE.is_file():
-        raise AttendanceDBError(
-            f"找不到設定檔：{ENV_FILE}\n請確認 12_13/.env 已建立並填入真實連線資訊。"
+    """載入外部 .env 設定檔。"""
+    env_path = _resolve_env_file()
+    if not env_path.is_file():
+        hint = (
+            "請將 .env.example 複製為 .env，並填入真實的 PGHOST / PGUSER / PGPASSWORD。"
+            if getattr(sys, "frozen", False)
+            else "請確認 12_13/.env 已建立並填入真實連線資訊。"
         )
-    load_dotenv(dotenv_path=ENV_FILE, override=True)
-    return ENV_FILE
+        raise AttendanceDBError(f"找不到設定檔：{env_path}\n{hint}")
+    load_dotenv(dotenv_path=env_path, override=True)
+    return env_path
 
 
 def get_connection_info() -> dict[str, str]:
@@ -273,6 +288,143 @@ class AttendanceRepository:
                         THEN 1 ELSE 0
                     END
                 ), 0)::int AS missing_count
+            FROM public."員工主檔" e
+            LEFT JOIN public."打卡紀錄" a ON e."員工編號" = a."員工編號"
+            GROUP BY e."員工編號", e."姓名", e."部門", e."職稱"
+            ORDER BY e."員工編號" ASC;
+        """
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                return [dict(r) for r in cur.fetchall()]
+
+    # -------------------- 統計報表（部門 / 員工） --------------------
+    def get_statistics_overview(self) -> dict[str, Any]:
+        """取得統計報表頂部彙總 KPI（含總遲到分鐘與平均工時）。"""
+        sql = """
+            SELECT
+                COUNT(*)::int AS total_punches,
+                COALESCE(SUM(
+                    CASE
+                        WHEN "上班打卡" IS NOT NULL
+                         AND "下班打卡" IS NOT NULL
+                         AND "上班打卡" <= TIME '09:00:00'
+                        THEN 1 ELSE 0
+                    END
+                ), 0)::int AS normal_count,
+                COALESCE(SUM(CASE WHEN "上班打卡" > TIME '09:00:00' THEN 1 ELSE 0 END), 0)::int AS late_count,
+                COALESCE(SUM(CASE WHEN "上班打卡" IS NULL OR "下班打卡" IS NULL THEN 1 ELSE 0 END), 0)::int AS missing_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN "上班打卡" IS NOT NULL AND "上班打卡" > TIME '09:00:00'
+                        THEN ROUND(EXTRACT(EPOCH FROM ("上班打卡" - TIME '09:00:00')) / 60)
+                        ELSE 0
+                    END
+                ), 0)::int AS total_late_minutes,
+                ROUND(COALESCE(AVG(
+                    CASE
+                        WHEN "上班打卡" IS NOT NULL AND "下班打卡" IS NOT NULL
+                        THEN EXTRACT(EPOCH FROM ("下班打卡" - "上班打卡")) / 3600.0
+                        ELSE NULL
+                    END
+                ), 0)::numeric, 2)::float AS avg_work_hours
+            FROM public."打卡紀錄";
+        """
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                row = cur.fetchone()
+                assert row is not None
+                return dict(row)
+
+    def get_department_summary_table(self) -> list[dict[str, Any]]:
+        """依部門彙總人數、打卡次數、正常、遲到、漏打、總遲到分鐘、平均工時與準時率。"""
+        sql = """
+            SELECT
+                e."部門" AS dept,
+                COUNT(DISTINCT e."員工編號")::int AS emp_count,
+                COUNT(a."編號")::int AS total_punches,
+                COALESCE(SUM(
+                    CASE
+                        WHEN a."編號" IS NOT NULL
+                         AND a."上班打卡" IS NOT NULL
+                         AND a."下班打卡" IS NOT NULL
+                         AND a."上班打卡" <= TIME '09:00:00'
+                        THEN 1 ELSE 0
+                    END
+                ), 0)::int AS normal_count,
+                COALESCE(SUM(CASE WHEN a."上班打卡" > TIME '09:00:00' THEN 1 ELSE 0 END), 0)::int AS late_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN a."編號" IS NOT NULL
+                         AND (a."上班打卡" IS NULL OR a."下班打卡" IS NULL)
+                        THEN 1 ELSE 0
+                    END
+                ), 0)::int AS missing_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN a."上班打卡" IS NOT NULL AND a."上班打卡" > TIME '09:00:00'
+                        THEN ROUND(EXTRACT(EPOCH FROM (a."上班打卡" - TIME '09:00:00')) / 60)
+                        ELSE 0
+                    END
+                ), 0)::int AS total_late_minutes,
+                ROUND(COALESCE(AVG(
+                    CASE
+                        WHEN a."上班打卡" IS NOT NULL AND a."下班打卡" IS NOT NULL
+                        THEN EXTRACT(EPOCH FROM (a."下班打卡" - a."上班打卡")) / 3600.0
+                        ELSE NULL
+                    END
+                ), 0)::numeric, 2)::float AS avg_work_hours
+            FROM public."員工主檔" e
+            LEFT JOIN public."打卡紀錄" a ON e."員工編號" = a."員工編號"
+            GROUP BY e."部門"
+            ORDER BY total_punches DESC, e."部門" ASC;
+        """
+        with _connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(sql)
+                return [dict(r) for r in cur.fetchall()]
+
+    def get_employee_summary_table(self) -> list[dict[str, Any]]:
+        """依員工彙總打卡次數、正常、遲到、漏打、總遲到分鐘與平均工時。"""
+        sql = """
+            SELECT
+                e."員工編號" AS emp_id,
+                e."姓名" AS name,
+                e."部門" AS dept,
+                e."職稱" AS title,
+                COUNT(a."編號")::int AS total_punches,
+                COALESCE(SUM(
+                    CASE
+                        WHEN a."編號" IS NOT NULL
+                         AND a."上班打卡" IS NOT NULL
+                         AND a."下班打卡" IS NOT NULL
+                         AND a."上班打卡" <= TIME '09:00:00'
+                        THEN 1 ELSE 0
+                    END
+                ), 0)::int AS normal_count,
+                COALESCE(SUM(CASE WHEN a."上班打卡" > TIME '09:00:00' THEN 1 ELSE 0 END), 0)::int AS late_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN a."編號" IS NOT NULL
+                         AND (a."上班打卡" IS NULL OR a."下班打卡" IS NULL)
+                        THEN 1 ELSE 0
+                    END
+                ), 0)::int AS missing_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN a."上班打卡" IS NOT NULL AND a."上班打卡" > TIME '09:00:00'
+                        THEN ROUND(EXTRACT(EPOCH FROM (a."上班打卡" - TIME '09:00:00')) / 60)
+                        ELSE 0
+                    END
+                ), 0)::int AS total_late_minutes,
+                ROUND(COALESCE(AVG(
+                    CASE
+                        WHEN a."上班打卡" IS NOT NULL AND a."下班打卡" IS NOT NULL
+                        THEN EXTRACT(EPOCH FROM (a."下班打卡" - a."上班打卡")) / 3600.0
+                        ELSE NULL
+                    END
+                ), 0)::numeric, 2)::float AS avg_work_hours
             FROM public."員工主檔" e
             LEFT JOIN public."打卡紀錄" a ON e."員工編號" = a."員工編號"
             GROUP BY e."員工編號", e."姓名", e."部門", e."職稱"
