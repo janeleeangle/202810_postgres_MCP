@@ -1,0 +1,11 @@
+# Environment variables (contains secrets - never commit)
+.env
+.env.*
+!.env.example
+
+# Python / uv virtual environment
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/

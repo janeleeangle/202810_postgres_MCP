@@ -1,3 +1,5 @@
+
+-- SET NULL
 CREATE TABLE fk_members (
     member_id INT PRIMARY KEY,
     name      VARCHAR(20)
